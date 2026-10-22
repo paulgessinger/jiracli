@@ -92,7 +92,9 @@ class Database:
     async def close(self) -> None:
         await self._conn.close()
 
-    async def upsert_issue(self, issue: IssueSummary, url: str) -> None:
+    async def upsert_issue(
+        self, issue: IssueSummary, url: str, *, watching: bool = True
+    ) -> None:
         """Insert or update an issue, preserving read-state and raw_json."""
         now = _now()
         await self._conn.execute(
@@ -104,7 +106,7 @@ class Database:
             ) VALUES (
                 :key, :id, :summary, :status, :status_category, :issuetype,
                 :priority, :assignee, :reporter, :project, :url, :created,
-                :updated, :now, 1
+                :updated, :now, :watching
             )
             ON CONFLICT(key) DO UPDATE SET
                 id            = excluded.id,
@@ -120,9 +122,10 @@ class Database:
                 created       = excluded.created,
                 updated       = excluded.updated,
                 last_synced_at= excluded.last_synced_at,
-                watching      = 1
+                watching      = CASE WHEN :watching THEN 1 ELSE issues.watching END
             """,
             {
+                "watching": watching,
                 "key": issue.key,
                 "id": issue.id,
                 "summary": issue.summary,
@@ -255,6 +258,26 @@ class Database:
             (json.dumps(raw), key),
         )
         await self._conn.commit()
+
+    async def cached_issue(self, key: str) -> dict | None:
+        """Return a cached summary and optional detail without changing read state."""
+        cur = await self._conn.execute(
+            "SELECT *, (read_updated IS NULL OR read_updated <> updated) AS unread "
+            "FROM issues WHERE key = ?", (key,)
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        raw = result.pop("raw_json")
+        result["unread"] = bool(result["unread"])
+        result["watching"] = bool(result["watching"])
+        result["detail"] = json.loads(raw) if raw else None
+        detail_updated = (
+            result["detail"].get("fields", {}).get("updated") if raw else None
+        )
+        result["detail_stale"] = detail_updated != result["updated"]
+        return result
 
     async def get_meta(self, key: str) -> str | None:
         cur = await self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,))

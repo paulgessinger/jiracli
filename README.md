@@ -104,3 +104,32 @@ the terminal emulator. Terminals without OSC 9 support simply ignore it.
 - `notifications = true|false` in `config.toml` — on/off switch.
 - Run **"Send test notification"** from the command palette (`Ctrl+P`) to verify
   your setup; it warns if your terminal isn't a known OSC 9 one.
+
+## Cached command-line access
+
+Read tickets without launching the TUI or contacting Jira:
+
+```bash
+uv run jiracli list --json
+uv run jiracli list --project ATLAS --search tracking --unread --open
+uv run jiracli show ATLAS-123
+uv run jiracli show ATLAS-123 --json
+uv run jiracli show ATLAS-123 --refresh --json
+```
+
+`list` shows cached watched tickets, newest activity first. Filters are optional;
+`--search` matches ticket keys and summaries. JSON output includes `last_sync`.
+`show` accepts any cached key and does not change its read/unread state.
+Missing tickets exit with status 1. Descriptions and comments are available only
+if previously fetched by the TUI or `show --refresh`; summary-only records return
+`detail: null`. JSON includes `detail_stale` when details are missing or their
+update timestamp differs from the summary. Jira may return only a subset of
+comments.
+
+`sync` refreshes watched summaries. `show KEY --refresh` explicitly downloads and
+caches that ticket's details, requiring configured credentials and network access.
+It does not add an unwatched ticket to the watched list. Offline reads never
+refresh automatically, so check the displayed timestamps before relying on freshness.
+
+The repository-local agent skill is in `.agents/skills/jiracli/SKILL.md`.
+Run offline regression tests with `uv run python -m unittest discover -s tests`.

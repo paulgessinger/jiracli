@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+from dataclasses import asdict
 from typing import Annotated
 
 import typer
@@ -17,6 +20,7 @@ from jiracli.config import (
 )
 from jiracli.db import Database
 from jiracli.jira_client import JiraClient, JiraError
+from jiracli.models import IssueDetail
 from jiracli.paths import config_file, db_file
 from jiracli.sync import sync_watched
 
@@ -94,6 +98,89 @@ def sync() -> None:
     except JiraError as e:
         typer.secho(str(e), fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
+
+
+@cli.command("list")
+def list_cached(
+    unread: Annotated[bool, typer.Option(help="Only unread tickets.")] = False,
+    open_only: Annotated[bool, typer.Option("--open", help="Exclude done tickets.")] = False,
+    project: Annotated[str | None, typer.Option(help="Filter by project key.")] = None,
+    search: Annotated[str | None, typer.Option(help="Search key and summary.")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    """List cached watched tickets offline, newest activity first."""
+    async def _run() -> dict:
+        db = await Database.connect(db_file())
+        try:
+            rows = await db.list_issues(hide_read=unread, hide_closed=open_only)
+            issues = [asdict(row) for row in rows
+                      if (not project or row.project.casefold() == project.casefold())
+                      and (not search or search.casefold() in
+                           f"{row.key} {row.summary}".casefold())]
+            return {"last_sync": await db.get_meta("last_full_sync"), "issues": issues}
+        finally:
+            await db.close()
+
+    result = asyncio.run(_run())
+    if as_json:
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"Last sync: {result['last_sync'] or 'never'}")
+        for issue in result["issues"]:
+            marker = "*" if issue["unread"] else " "
+            typer.echo(f"{marker} {issue['key']}  [{issue['status']}]  {issue['summary']}")
+        if not result["issues"]:
+            typer.echo("No matching cached tickets. Run `jiracli sync` to populate the cache.")
+
+
+@cli.command("show")
+def show_cached(
+    key: Annotated[str, typer.Argument(help="Ticket key, e.g. ATLAS-123.")],
+    refresh: Annotated[bool, typer.Option(help="Fetch from Jira and update the cache.")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON including cached detail.")] = False,
+) -> None:
+    """Show a cached ticket offline; use --refresh to fetch its description/comments."""
+    key = key.upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
+        raise typer.BadParameter("Expected a ticket key such as ATLAS-123.")
+
+    async def _run() -> dict:
+        db = await Database.connect(db_file())
+        try:
+            if refresh:
+                token = get_token()
+                if not token:
+                    raise JiraError("No token. Run `jiracli configure` or set JIRA_PAT.")
+                async with JiraClient(load_settings().url, token) as client:
+                    detail, raw = await client.get_issue(key)
+                    await db.upsert_issue(detail.summary, client.browse_url(key), watching=False)
+                    await db.save_raw(detail.summary.key, raw)
+            result = await db.cached_issue(key)
+            if result is None:
+                raise JiraError(f"{key} is not cached. Run `jiracli show {key} --refresh`.")
+            return result
+        finally:
+            await db.close()
+
+    try:
+        result = asyncio.run(_run())
+    except JiraError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    if as_json:
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"{result['key']}  [{result['status']}]  {result['summary']}")
+    typer.echo(f"{result['url']}\nUpdated: {result['updated']}\nCached: {result['last_synced_at']}")
+    if result["detail"] is None:
+        typer.echo("Description/comments not cached. Use --refresh to fetch them.")
+        return
+    if result["detail_stale"]:
+        typer.echo("Cached detail predates the summary; use --refresh to update it.")
+    detail = IssueDetail.from_api(result["detail"])
+    typer.echo(f"\n{detail.description}")
+    for comment in detail.comments:
+        typer.echo(f"\n{comment.author} ({comment.created})\n{comment.body}")
 
 
 @cli.command()
