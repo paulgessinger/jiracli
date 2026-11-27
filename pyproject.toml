@@ -1,7 +1,7 @@
 [project]
-name = "jiracli"
+name = "jira-watch"
 version = "0.1.0"
-description = "Add your description here"
+description = "Terminal dashboard and CLI for watched issues on CERN's Jira"
 authors = [
     { name = "Paul Gessinger", email = "hello@paulgessinger.com" }
 ]
@@ -26,4 +26,5 @@ requires = ["uv_build>=0.11.24,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
+module-name = "jiracli"
 source-include = ["skills/**"]
