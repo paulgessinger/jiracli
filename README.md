@@ -43,11 +43,7 @@ uv sync
 uv run jiracli --help
 ```
 
-To upgrade a tool install later, run `uv tool upgrade jira-watch`.
-
-The package is named `jira-watch`; the command it installs is `jiracli`. Don't
-run `pip install jiracli` or `uv tool install jiracli`: the `jiracli` package on
-PyPI is an unrelated tool that also installs a `jiracli` command.
+To upgrade a tool install later, run `uv tool upgrade jiracli`.
 
 ### 3. Create a Personal Access Token
 
