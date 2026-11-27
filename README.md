@@ -19,22 +19,93 @@ at a glance, which ones have had new activity since you last read them.
 
 ## Setup
 
-Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+### 1. Prerequisites
+
+- Python 3.14+ (uv can install it for you: `uv python install 3.14`)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- A CERN account with access to `https://its.cern.ch/jira`
+
+### 2. Install
+
+Either install `jiracli` as a global command:
 
 ```bash
-uv sync
-uv run jiracli configure
+uv tool install git+https://github.com/paulgessinger/jiracli
+jiracli --help
 ```
 
-`configure` asks for:
-- the Jira URL (defaults to `https://its.cern.ch/jira`),
-- a **Personal Access Token** (create one in Jira → profile → *Personal Access
-  Tokens*),
-- the poll interval.
+or work from a checkout (prefix every command with `uv run`):
 
-The URL and interval are saved to `config.toml` (validated with pydantic). The
-token is stored in your **OS keyring** — it is never written to the config file.
-You can alternatively provide the token via the `JIRA_PAT` environment variable.
+```bash
+git clone https://github.com/paulgessinger/jiracli
+cd jiracli
+uv sync
+uv run jiracli --help
+```
+
+To upgrade a tool install later, run `uv tool upgrade jiracli`.
+
+### 3. Create a Personal Access Token
+
+In Jira, open your avatar (top right) → **Profile** → **Personal Access
+Tokens** → **Create token**. Give it a name, optionally an expiry, and copy the
+token — Jira shows it only once.
+
+### 4. Configure
+
+```bash
+jiracli configure
+```
+
+`configure` prompts for:
+- the Jira URL (defaults to `https://its.cern.ch/jira`),
+- the Personal Access Token (input is hidden),
+- the background poll interval in seconds (default 60, minimum 10),
+- whether to send desktop notifications.
+
+It then calls Jira to verify the token and prints `Authenticated as <name>.` on
+success. Pass `--theme auto|light|dark|<name>` to set the theme at the same time.
+
+The URL, interval, notification and theme settings are saved to `config.toml`
+(see [Configuration](#configuration)). The token is stored in your **OS
+keyring** (macOS Keychain, Windows Credential Manager, or Secret Service on
+Linux) and is never written to the config file.
+
+If no keyring is available (e.g. a headless Linux server), provide the token via
+the environment instead; `jiracli` uses it whenever the keyring has no entry:
+
+```bash
+export JIRA_PAT='<your token>'
+```
+
+### 5. First sync
+
+```bash
+jiracli sync   # populate the local cache
+jiracli        # launch the dashboard
+```
+
+The dashboard also syncs on startup and then every poll interval. Every watched
+issue starts out unread; press `g` (top) then `m` to mark everything read and start
+from a clean slate.
+
+### Optional: agent skill
+
+To let coding agents query Jira through `jiracli`, install the bundled skill
+(see [Install the agent skill](#install-the-agent-skill)):
+
+```bash
+jiracli skills install
+```
+
+### Troubleshooting
+
+- `No token. Run jiracli configure or set JIRA_PAT.` — no token in the keyring
+  or environment; rerun `configure` or export `JIRA_PAT`.
+- `Verification failed` / `authentication_error` — the token is wrong, expired,
+  or revoked; create a new one and rerun `configure`.
+- No notifications — run *Send test notification* from the command palette
+  (`Ctrl+P`); see [Notifications](#notifications).
 
 ## Usage
 
@@ -87,6 +158,7 @@ shown newest-first.
 ## Configuration
 
 - Config file: platform config dir, e.g. `~/.config/jiracli/config.toml`
+  (macOS: `~/Library/Application Support/jiracli/config.toml`)
 - Database: platform data dir, e.g. `~/.local/share/jiracli/jiracli.db`
   (macOS: `~/Library/Application Support/jiracli/`)
 - `JIRACLI_POLL_SECONDS` / `JIRACLI_URL` env vars override the config file.
