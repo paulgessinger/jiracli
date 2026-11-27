@@ -10,15 +10,17 @@ from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
+from textual.theme import Theme
 from textual.widgets import DataTable, Footer, Header, LoadingIndicator, Static
 
-from jiracli.config import Settings, require_token
+from jiracli.config import Settings, require_token, save_theme
 from jiracli.db import Database, IssueRow
 from jiracli.detail_view import build_detail_widgets
 from jiracli.jira_client import JiraClient, JiraError
 from jiracli.notify import emit_to_tty, osc9_sequence, osc_supported
 from jiracli.paths import db_file
 from jiracli.sync import SyncResult, sync_watched
+from jiracli.theming import resolve_theme
 from jiracli.timeutil import relative
 
 UNREAD_DOT = "●"
@@ -49,9 +51,13 @@ class JiraTUI(App[None]):
         Binding("ctrl+u", "page_up", "Page up", show=False),
     ]
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, theme: str | None = None) -> None:
         super().__init__()
         self._settings = settings
+        # Resolved at construction so the terminal can be queried before the
+        # Textual driver takes over stdin.
+        self._initial_theme = theme if theme is not None else resolve_theme(settings.theme)
+        self._applied_theme: str = ""
         self._db: Database | None = None
         self._client: JiraClient | None = None
         self._row_keys: list[str] = []
@@ -72,6 +78,8 @@ class JiraTUI(App[None]):
         yield Footer()
 
     async def on_mount(self) -> None:
+        self._apply_theme()
+
         table = self.query_one("#issues", DataTable)
         table.add_column("", key="unread", width=2)
         table.add_column("Key", key="key", width=14)
@@ -107,6 +115,34 @@ class JiraTUI(App[None]):
             await self._client.aclose()
         if self._db is not None:
             await self._db.close()
+
+    # --- theme ------------------------------------------------------------
+
+    def _apply_theme(self) -> None:
+        """Apply the resolved theme and persist any later change by the user."""
+        if self.get_theme(self._initial_theme) is None:
+            self.notify(
+                f"Unknown theme {self._initial_theme!r}; using {self.theme}.",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+        else:
+            self.theme = self._initial_theme
+        self._applied_theme = self.theme
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
+
+    def _on_theme_changed(self, theme: Theme) -> None:
+        # Fires for our own initial assignment too; only save real changes.
+        if theme.name == self._applied_theme:
+            return
+        self._applied_theme = theme.name
+        try:
+            save_theme(theme.name)
+        except Exception as e:  # config may be unwritable or invalid
+            self.notify(
+                f"Could not save theme: {e}", severity="warning", timeout=6, markup=False
+            )
 
     # --- data -------------------------------------------------------------
 
@@ -459,4 +495,5 @@ class JiraTUI(App[None]):
 
 
 def run(settings: Settings) -> None:
-    JiraTUI(settings).run()
+    # Detect the terminal background before Textual claims stdin.
+    JiraTUI(settings, theme=resolve_theme(settings.theme)).run()

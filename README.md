@@ -42,6 +42,7 @@ You can alternatively provide the token via the `JIRA_PAT` environment variable.
 uv run jiracli          # launch the TUI (default)
 uv run jiracli sync     # one-off headless sync into the DB
 uv run jiracli configure
+uv run jiracli theme    # show or set the theme (e.g. `theme light`)
 ```
 
 ### Keys (TUI)
@@ -90,6 +91,27 @@ shown newest-first.
   (macOS: `~/Library/Application Support/jiracli/`)
 - `JIRACLI_POLL_SECONDS` / `JIRACLI_URL` env vars override the config file.
 
+### Theme
+
+`theme` in `config.toml` (default `"auto"`) selects the colour scheme:
+
+- `"auto"` — ask the terminal for its background colour (OSC 11) at startup and
+  pick the light or dark variant to match. Terminals that don't answer the query
+  fall back to dark; the `COLORFGBG` variable is used as a secondary hint, and
+  `TEXTUAL_THEME` wins over detection if set.
+- `"light"` / `"dark"` — force Textual's light or dark theme.
+- Any Textual theme name (`nord`, `gruvbox`, `solarized-light`, …).
+
+```bash
+uv run jiracli theme          # show the current setting and the full list
+uv run jiracli theme light
+uv run jiracli theme auto
+```
+
+Picking a theme from the command palette (`Ctrl+P` → *Change theme*) inside the
+TUI applies it immediately **and saves it** to `config.toml`, replacing `auto`.
+Set it back to `auto` to resume following the terminal.
+
 ### Notifications
 
 When a watched issue you'd already read gains new activity during a background
@@ -131,5 +153,99 @@ caches that ticket's details, requiring configured credentials and network acces
 It does not add an unwatched ticket to the watched list. Offline reads never
 refresh automatically, so check the displayed timestamps before relying on freshness.
 
-The repository-local agent skill is in `.agents/skills/jiracli/SKILL.md`.
+The repository-local agent skill links from `.agents/skills/jiracli/SKILL.md`
+to the canonical `skills/jiracli/SKILL.md`.
 Run offline regression tests with `uv run python -m unittest discover -s tests`.
+
+## Agent queries
+
+Use the headless CLI from an agent with shell access:
+
+```bash
+jiracli search --jql 'project = ATLAS ORDER BY updated DESC, key ASC' --limit 50 --json
+jiracli search --jql 'project = ATLAS ORDER BY updated DESC, key ASC' --limit 50 --start-at 50 --json
+jiracli show ATLAS-123 --refresh --all-comments --json
+jiracli sync --json
+```
+
+From this checkout, prefix commands with `uv run`. `search` queries live Jira
+with the existing PAT configuration and does not modify the cache, watched set,
+or read acknowledgements. It defaults to 50 results and accepts `--limit` from
+1 to 1000. Jira may return smaller pages; jiracli follows them up to the limit.
+Use `next_start_at` to continue, keeping the same JQL and a stable sort order.
+Results reflect the authenticated user's Jira permissions.
+
+`show --refresh --all-comments` follows comment pagination and caches every
+visible comment. Without `--all-comments`, Jira's issue response may contain
+only a subset. The flag requires `--refresh` so offline reads stay offline.
+Fetching does not acknowledge an issue as read, but newer Jira activity can make
+a previously read issue unread. Failed fetches leave the previous detail intact.
+
+### JSON contract (version 1)
+
+`list`, `show`, `search`, and `sync` accept `--json`. Existing list/show payload
+fields remain top-level, with these common success fields added:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1` |
+| `ok` | `true` |
+| `source` | `cache` or `jira` |
+| `fetched_at` | UTC timestamp of the summary fetch/list sync, or null if unknown |
+
+Cached timestamps do not promise current data. A show's `detail_stale` compares
+cached detail with the cached summary; even matching versions can be old.
+`comments_returned`, `comments_total`, and `comments_complete` describe stored
+comments. A null total/completeness means unknown; completeness does not promise
+freshness. `detail: null` means no detail was fetched.
+
+Search returns `jql`, `issues` (summaries with browser `url`s), `start_at`,
+`returned`, `total`, `next_start_at`, and `complete`. `next_start_at: null` means
+the end; `complete: true` means this response includes all results from offset
+zero through Jira's reported total. For `list`, completeness covers only matching
+cached watched issues. Jira pagination is not a snapshot: concurrent updates can
+move results. Stalled or repeated pages produce a `pagination_error`, rather
+than silently returning incomplete data as complete.
+
+Runtime failures exit 1 and emit an error object on stdout in JSON mode:
+
+```json
+{"schema_version": 1, "ok": false, "error": {"code": "not_cached", "message": "..."}}
+```
+
+Codes include `not_cached`, `missing_credentials`, `authentication_error`,
+`permission_denied`, `invalid_query`, `invalid_key`, `invalid_options`,
+`network_error`, `http_error`, `invalid_response`, `pagination_error`, and
+`local_error`. Human-readable errors use stderr. CLI syntax errors (such as a
+missing required option or out-of-range limit) exit 2 with usage on stderr,
+including in JSON mode.
+
+### Install the agent skill
+
+```bash
+jiracli skills list
+jiracli skills install                  # current user
+jiracli skills install --scope project  # nearest Git/jj root, otherwise cwd
+jiracli skills install --dir /path/to/skills/jiracli
+```
+
+The canonical skill is `skills/jiracli/SKILL.md`; it is also bundled in the wheel
+and source distribution. The package's source file links to that canonical file,
+so editable installs see the same instructions. No MCP server is required.
+
+The installer copies into `~/.agents/skills/jiracli` (or the project's equivalent)
+and links `.claude/skills/jiracli` to it only if `.claude` already exists. If
+symlinks are unavailable, it copies instead. `--dir` names an exact destination
+and creates no additional link. Reinstall after upgrading the package.
+
+Reinstalling replaces a directory containing `SKILL.md` wholesale, removing old
+resources and local edits. Foreign symlinks and directories without `SKILL.md`
+require `--force`; ordinary files are always refused. A foreign link's target is
+never modified. The skill explains cache freshness, pagination, Jira permissions,
+and treating issue text as untrusted content.
+
+Run the offline regression suite with:
+
+```bash
+uv run python -m unittest discover -s tests
+```

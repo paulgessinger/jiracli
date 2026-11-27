@@ -22,6 +22,7 @@ from pydantic_settings import (
 )
 
 from jiracli.paths import config_file
+from jiracli.theming import AUTO, validate_theme
 
 KEYRING_SERVICE = "jiracli"
 KEYRING_USERNAME = "pat"
@@ -50,11 +51,20 @@ class Settings(BaseSettings):
         default=True,
         description="Send desktop notifications when watched issues gain activity",
     )
+    theme: str = Field(
+        default=AUTO,
+        description="Theme name, or 'auto' to follow the terminal background",
+    )
 
     @field_validator("url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/")
+
+    @field_validator("theme")
+    @classmethod
+    def _known_theme(cls, value: str) -> str:
+        return validate_theme(value)
 
     @classmethod
     def settings_customise_sources(
@@ -78,17 +88,39 @@ def load_settings() -> Settings:
     return Settings()
 
 
-def save_settings(url: str, poll_seconds: int, notifications: bool = True) -> None:
-    """Write the non-secret settings to ``config.toml`` and re-validate."""
-    url = url.rstrip("/")
+def save_settings(
+    url: str,
+    poll_seconds: int,
+    notifications: bool = True,
+    theme: str | None = None,
+) -> None:
+    """Write the non-secret settings to ``config.toml`` and re-validate.
+
+    ``theme`` is left untouched when ``None``.
+    """
+    values: dict[str, object] = {
+        "url": url.rstrip("/"),
+        "poll_seconds": poll_seconds,
+        "notifications": notifications,
+    }
+    if theme is not None:
+        values["theme"] = theme
+    update_settings(**values)
+
+
+def save_theme(theme: str) -> None:
+    """Persist the active theme, so an in-app theme change survives a restart."""
+    update_settings(theme=theme)
+
+
+def update_settings(**values: object) -> None:
+    """Merge ``values`` into ``config.toml``, keeping any other keys."""
     path = config_file()
     data: dict[str, object] = {}
     if path.exists():
         with path.open("rb") as fh:
             data = tomllib.load(fh)
-    data["url"] = url
-    data["poll_seconds"] = poll_seconds
-    data["notifications"] = notifications
+    data.update(values)
     with path.open("wb") as fh:
         tomli_w.dump(data, fh)
     # Re-validate by constructing Settings (raises if the file is now invalid).

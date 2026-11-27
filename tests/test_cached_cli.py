@@ -124,3 +124,77 @@ class CachedCliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         result = self.runner.invoke(cli, ["list", "--json"])
         self.assertEqual(json.loads(result.output)["issues"], [])
+
+    def test_json_errors_have_stable_codes(self):
+        cases = [(["show", "bad key", "--json"], "invalid_key"),
+                 (["show", "TEST-1", "--all-comments", "--json"], "invalid_options"),
+                 (["show", "TEST-1", "--json"], "not_cached"),
+                 (["search", "--jql", " ", "--json"], "invalid_query"),
+                 (["search", "--jql", "project = TEST", "--json"], "missing_credentials"),
+                 (["sync", "--json"], "missing_credentials")]
+        with patch("jiracli.cli.get_token", return_value=None):
+            for args, code in cases:
+                with self.subTest(args=args):
+                    result = self.runner.invoke(cli, args)
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    payload = json.loads(result.stdout)
+                    self.assertFalse(payload["ok"])
+                    self.assertEqual(payload["error"]["code"], code)
+                    self.assertEqual(result.stderr, "")
+        result = self.runner.invoke(cli, ["search", "--jql", "x", "--limit", "0", "--json"])
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.stdout, "")
+
+    def test_search_never_opens_database(self):
+        client = AsyncMock()
+        client.search.return_value = {"issues": [], "total": 0, "returned": 0,
+                                      "complete": True, "next_start_at": None}
+        with patch("jiracli.cli.get_token", return_value="test-token"), \
+                patch("jiracli.cli.JiraClient") as factory, \
+                patch("jiracli.cli.Database.connect", side_effect=AssertionError("no cache")):
+            factory.return_value.__aenter__.return_value = client
+            result = self.runner.invoke(cli, ["search", "--jql", "project = TEST", "--limit", "3", "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["source"], "jira")
+        self.assertIsNotNone(payload["fetched_at"])
+        client.search.assert_awaited_once_with("project = TEST", limit=3, start_at=0)
+
+    def test_all_comments_cached_and_failed_fetch_preserves_old_detail(self):
+        from jiracli.jira_client import JiraError
+
+        asyncio.run(self.seed())
+        client = AsyncMock()
+        raw = {**self.raw, "fields": {**self.raw["fields"], "comment": {
+            "comments": [{"body": "A"}, {"body": "B"}], "total": 2, "startAt": 0,
+        }}}
+        client.get_issue.return_value = (IssueDetail.from_api(raw), raw)
+        client.browse_url = lambda key: f"https://jira/browse/{key}"
+        with patch("jiracli.cli.get_token", return_value="test-token"), \
+                patch("jiracli.cli.JiraClient") as factory:
+            factory.return_value.__aenter__.return_value = client
+            result = self.runner.invoke(cli, ["show", "TEST-1", "--refresh", "--all-comments", "--json"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            client.get_issue.assert_awaited_once_with("TEST-1", all_comments=True)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["comments_complete"])
+            self.assertFalse(payload["unread"])
+            self.assertTrue(payload["watching"])
+            client.get_issue.side_effect = JiraError("Interrupted pagination", "pagination_error")
+            failed = self.runner.invoke(cli, ["show", "TEST-1", "--refresh", "--all-comments", "--json"])
+            self.assertEqual(failed.exit_code, 1)
+        cached = json.loads(self.runner.invoke(cli, ["show", "TEST-1", "--json"]).stdout)
+        self.assertEqual(cached["detail"], raw)
+        self.assertEqual(cached["source"], "cache")
+        self.assertTrue(cached["comments_complete"])
+
+    def test_unknown_and_partial_comments_are_not_claimed_complete(self):
+        asyncio.run(self.seed())
+        result = json.loads(self.runner.invoke(cli, ["show", "TEST-1", "--json"]).stdout)
+        self.assertIsNone(result["comments_complete"])
+        self.raw["fields"]["comment"] = {"comments": [{"body": "Only one"}], "total": 3}
+        asyncio.run(self.seed())
+        result = json.loads(self.runner.invoke(cli, ["show", "TEST-1", "--json"]).stdout)
+        self.assertFalse(result["comments_complete"])
+        self.assertEqual(result["comments_returned"], 1)
+        self.assertEqual(result["comments_total"], 3)

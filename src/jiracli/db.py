@@ -276,7 +276,16 @@ class Database:
         detail_updated = (
             result["detail"].get("fields", {}).get("updated") if raw else None
         )
-        result["detail_stale"] = detail_updated != result["updated"]
+        result["detail_stale"] = result["detail"] is None or detail_updated != result["updated"]
+        comments = ((result["detail"] or {}).get("fields") or {}).get("comment") or {}
+        total = comments.get("total")
+        count = len(comments.get("comments") or [])
+        result["comments_returned"] = count
+        result["comments_total"] = total
+        result["comments_complete"] = (
+            comments.get("startAt", 0) == 0 and count >= total
+            if isinstance(total, int) else None
+        )
         return result
 
     async def get_meta(self, key: str) -> str | None:
