@@ -27,5 +27,10 @@ def config_file() -> Path:
     return config_dir() / "config.toml"
 
 
+def token_file() -> Path:
+    """Fallback PAT storage, used only when no OS keyring is available."""
+    return config_dir() / "token"
+
+
 def db_file() -> Path:
     return data_dir() / "jiracli.db"

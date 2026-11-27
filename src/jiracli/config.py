@@ -2,13 +2,16 @@
 
 Non-secret settings (Jira URL, poll interval) live in a validated ``config.toml``
 loaded through pydantic-settings. The Personal Access Token is a secret and is
-*not* stored in that file: it is read from the OS keyring, falling back to the
-``JIRA_PAT`` environment variable.
+*not* stored in that file: it is read from the OS keyring, falling back to a
+user-only ``token`` file (when no keyring is usable) and then the ``JIRA_PAT``
+environment variable.
 """
 
 from __future__ import annotations
 
+import os
 import tomllib
+from pathlib import Path
 from typing import Type
 
 import keyring
@@ -22,7 +25,7 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
-from jiracli.paths import config_file
+from jiracli.paths import config_file, token_file
 from jiracli.theming import AUTO, validate_theme
 
 KEYRING_SERVICE = "jiracli"
@@ -131,30 +134,73 @@ def update_settings(**values: object) -> None:
 # --- PAT (secret) handling -------------------------------------------------
 
 
+class TokenFileError(RuntimeError):
+    """The token file exists but is unsafe or unreadable."""
+
+
+def _read_token_file() -> str | None:
+    """Read the fallback token file, refusing one others could read or swap."""
+    path = token_file()
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise TokenFileError(f"Cannot read token file {path}: {exc}") from exc
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        if os.name == "posix":
+            info = os.fstat(fh.fileno())
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise TokenFileError(
+                    f"Token file {path} is accessible by other users. "
+                    f"Fix it with `chmod 600 {path}`, or rerun `jiracli configure`."
+                )
+        return fh.read().strip() or None
+
+
+def _write_token_file(token: str) -> Path:
+    """Atomically write the token to a file only the current user can read."""
+    path = token_file()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def get_token() -> str | None:
-    """Resolve the PAT: keyring first, then ``JIRA_PAT`` env var.
+    """Resolve the PAT: OS keyring, then the token file, then ``JIRA_PAT``.
 
     A missing or broken keyring (e.g. headless Linux without Secret Service)
-    is treated like an empty one, so ``JIRA_PAT`` still works there.
+    is treated like an empty one. Raises :class:`TokenFileError` if the
+    token file is accessible by other users.
     """
-    import os
-
     try:
         token = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except KeyringError:
         token = None
-    if token:
-        return token
-    return os.environ.get(PAT_ENV_VAR)
+    return token or _read_token_file() or os.environ.get(PAT_ENV_VAR) or None
 
 
-def save_token(token: str) -> bool:
-    """Store the PAT in the OS keyring. Returns ``False`` if none is usable."""
+def save_token(token: str) -> str:
+    """Store the PAT, preferring the OS keyring. Returns where it was stored.
+
+    Without a usable keyring the token is written to a ``0600`` file in the
+    config directory. A successful keyring save removes any old token file.
+    """
     try:
         keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, token)
     except KeyringError:
-        return False
-    return True
+        return f"token file {_write_token_file(token)}"
+    token_file().unlink(missing_ok=True)
+    return "OS keyring"
 
 
 def require_token() -> str:

@@ -71,17 +71,16 @@ The URL, interval, notification and theme settings are saved to `config.toml`
 keyring** (macOS Keychain, Windows Credential Manager, or Secret Service on
 Linux) and is never written to the config file.
 
-If no keyring is available (e.g. a headless Linux server), `configure` still
-saves the settings and verifies the token, but warns that the token was not
-stored. Provide it via `JIRA_PAT` instead; `jiracli` uses it whenever the
-keyring is missing or has no entry. Keeping it in a file only you can read
-avoids putting the token in your shell history:
+If no keyring is usable (e.g. a headless Linux server), `configure` instead
+writes the token to a `token` file next to `config.toml`
+(`~/.config/jiracli/token` on Linux), readable only by you (mode `0600`).
+jiracli refuses to use that file if other users can access it. The token is
+stored in plain text, so anyone with your user account or root can read it, as
+with `gh`, `glab` or `~/.netrc`. Storing a token in the keyring later deletes
+the file.
 
-```bash
-install -m 600 /dev/null ~/.config/jiracli/pat
-$EDITOR ~/.config/jiracli/pat        # paste the token
-echo 'export JIRA_PAT="$(cat ~/.config/jiracli/pat)"' >> ~/.bashrc
-```
+Alternatively, set `JIRA_PAT` in the environment. Lookup order is keyring,
+then token file, then `JIRA_PAT`.
 
 ### 5. First sync
 
@@ -105,8 +104,10 @@ jiracli skills install
 
 ### Troubleshooting
 
-- `No token. Run jiracli configure or set JIRA_PAT.` — no token in the keyring
-  or environment; rerun `configure` or export `JIRA_PAT`.
+- `No token. Run jiracli configure or set JIRA_PAT.` — no token in the keyring,
+  token file or environment; rerun `configure` or export `JIRA_PAT`.
+- `Token file … is accessible by other users` — run the `chmod 600` it suggests,
+  or rerun `configure`.
 - `Verification failed` / `authentication_error` — the token is wrong, expired,
   or revoked; create a new one and rerun `configure`.
 - No notifications — run *Send test notification* from the command palette

@@ -34,4 +34,4 @@ Recent commits use short, informal subjects such as `vim bindings` and `fix mark
 
 ## Security & Configuration
 
-Store tokens in the OS keyring or supply `JIRA_PAT`; never commit credentials or cached Jira data. Settings and SQLite data belong in platform-specific user directories. Use `JIRACLI_URL` and `JIRACLI_POLL_SECONDS` for environment overrides.
+Store tokens in the OS keyring (falling back to a `0600` `token` file in the config directory) or supply `JIRA_PAT`; never commit credentials or cached Jira data. Settings and SQLite data belong in platform-specific user directories. Use `JIRACLI_URL` and `JIRACLI_POLL_SECONDS` for environment overrides.

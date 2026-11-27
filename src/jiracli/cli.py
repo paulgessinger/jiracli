@@ -13,6 +13,7 @@ from jiracli import app as tui
 from jiracli.config import (
     DEFAULT_URL,
     PAT_ENV_VAR,
+    TokenFileError,
     get_token,
     load_settings,
     save_settings,
@@ -74,15 +75,16 @@ def configure(
 
     save_settings(url, poll_seconds, notifications, theme)
     typer.echo(f"Saved config to {config_file()}")
-    if save_token(token):
-        typer.echo("Saved token to the OS keyring.")
-    else:
+    try:
+        location = save_token(token)
+    except OSError as e:
         typer.secho(
-            "No usable OS keyring; the token was not stored. "
-            f"Set the {PAT_ENV_VAR} environment variable instead.",
+            f"Could not store the token ({e}). Set {PAT_ENV_VAR} instead.",
             fg=typer.colors.YELLOW,
             err=True,
         )
+    else:
+        typer.echo(f"Saved token to the {location}.")
 
     async def _verify() -> dict:
         async with JiraClient(url, token) as client:
@@ -98,7 +100,10 @@ def configure(
 
 
 def _token() -> str:
-    token = get_token()
+    try:
+        token = get_token()
+    except TokenFileError as e:
+        raise JiraError(str(e), "local_error") from e
     if not token:
         raise JiraError("No token. Run `jiracli configure` or set JIRA_PAT.", "missing_credentials")
     return token
