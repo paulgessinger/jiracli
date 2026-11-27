@@ -71,11 +71,16 @@ The URL, interval, notification and theme settings are saved to `config.toml`
 keyring** (macOS Keychain, Windows Credential Manager, or Secret Service on
 Linux) and is never written to the config file.
 
-If no keyring is available (e.g. a headless Linux server), provide the token via
-the environment instead; `jiracli` uses it whenever the keyring has no entry:
+If no keyring is available (e.g. a headless Linux server), `configure` still
+saves the settings and verifies the token, but warns that the token was not
+stored. Provide it via `JIRA_PAT` instead; `jiracli` uses it whenever the
+keyring is missing or has no entry. Keeping it in a file only you can read
+avoids putting the token in your shell history:
 
 ```bash
-export JIRA_PAT='<your token>'
+install -m 600 /dev/null ~/.config/jiracli/pat
+$EDITOR ~/.config/jiracli/pat        # paste the token
+echo 'export JIRA_PAT="$(cat ~/.config/jiracli/pat)"' >> ~/.bashrc
 ```
 
 ### 5. First sync

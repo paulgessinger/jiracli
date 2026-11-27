@@ -13,6 +13,7 @@ from typing import Type
 
 import keyring
 import tomli_w
+from keyring.errors import KeyringError
 from pydantic import Field, field_validator
 from pydantic_settings import (
     BaseSettings,
@@ -131,17 +132,29 @@ def update_settings(**values: object) -> None:
 
 
 def get_token() -> str | None:
-    """Resolve the PAT: keyring first, then ``JIRA_PAT`` env var."""
+    """Resolve the PAT: keyring first, then ``JIRA_PAT`` env var.
+
+    A missing or broken keyring (e.g. headless Linux without Secret Service)
+    is treated like an empty one, so ``JIRA_PAT`` still works there.
+    """
     import os
 
-    token = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+    try:
+        token = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+    except KeyringError:
+        token = None
     if token:
         return token
     return os.environ.get(PAT_ENV_VAR)
 
 
-def save_token(token: str) -> None:
-    keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, token)
+def save_token(token: str) -> bool:
+    """Store the PAT in the OS keyring. Returns ``False`` if none is usable."""
+    try:
+        keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, token)
+    except KeyringError:
+        return False
+    return True
 
 
 def require_token() -> str:

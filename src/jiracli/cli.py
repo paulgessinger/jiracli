@@ -12,6 +12,7 @@ import typer
 from jiracli import app as tui
 from jiracli.config import (
     DEFAULT_URL,
+    PAT_ENV_VAR,
     get_token,
     load_settings,
     save_settings,
@@ -72,8 +73,16 @@ def configure(
     notifications = typer.confirm("Desktop notifications on new activity?", default=notifications)
 
     save_settings(url, poll_seconds, notifications, theme)
-    save_token(token)
     typer.echo(f"Saved config to {config_file()}")
+    if save_token(token):
+        typer.echo("Saved token to the OS keyring.")
+    else:
+        typer.secho(
+            "No usable OS keyring; the token was not stored. "
+            f"Set the {PAT_ENV_VAR} environment variable instead.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
     async def _verify() -> dict:
         async with JiraClient(url, token) as client:
